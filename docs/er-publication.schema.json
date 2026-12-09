@@ -9,16 +9,16 @@
   "properties": {
     "schema_version": {"const": 1},
     "facility": {"type": "string", "minLength": 1},
-    "metric": {"enum": ["estimated_wait_range", "arrival_slots", "published_wait"]},
+    "metric": {"enum": ["estimated_wait_range", "average_wait", "arrival_slots", "published_wait"]},
     "batch_id": {"type": "string", "format": "date-time"},
     "observed_at": {"type": "string", "format": "date-time"},
-    "source_url": {"type": "string", "format": "uri", "pattern": "^https://"},
+    "source_url": {"type": "string", "format": "uri", "pattern": "^https://", "description": "The public page that shows the measure. The collector does not always request this page itself; source_endpoint is what it requested."},
     "source_endpoint": {"type": "string", "format": "uri", "pattern": "^https://"},
-    "latency_ms": {"type": "integer", "minimum": 0, "description": "Monotonic milliseconds for this facility's requests and parsing. The five Methodist rows also include the page and data requests they share; Saint Francis excludes the shared token request."},
+    "latency_ms": {"type": "integer", "minimum": 0, "description": "Monotonic milliseconds for this row's requests and parsing. Methodist rows also include the request or requests the five facilities share for that measure (page and data for estimated_wait_range, the widget for average_wait); Saint Francis excludes the shared token request."},
     "status": {"enum": ["available", "unavailable", "invalid"]},
     "reason": {"type": ["string", "null"]},
     "value": {},
-    "source_value": {"description": "Public evidence used to derive value: selected Methodist department fields; Saint Francis slot rows reduced to the fields the parser reads; Forrest City's trimmed widget text with the regex matches, kept even when nothing matched. No cookies, CSRF tokens, bearer tokens, patient inputs or HTML."}
+    "source_value": {"description": "Public evidence used to derive value: selected Methodist department fields; the Methodist widget's department name, displayed wait text and time bracket; Saint Francis slot rows reduced to the fields the parser reads; Forrest City's trimmed widget text with the regex matches, kept even when nothing matched. No cookies, CSRF tokens, bearer tokens, patient inputs or HTML."}
   },
   "allOf": [
     {
@@ -51,7 +51,11 @@
       "then": {"properties": {"value": {"$ref": "#/$defs/minutes"}}}
     },
     {
-      "if": {"properties": {"metric": {"enum": ["estimated_wait_range", "published_wait"]}, "status": {"const": "unavailable"}}},
+      "if": {"properties": {"metric": {"const": "average_wait"}, "status": {"const": "available"}}},
+      "then": {"properties": {"value": {"$ref": "#/$defs/minutes"}}}
+    },
+    {
+      "if": {"properties": {"metric": {"enum": ["estimated_wait_range", "average_wait", "published_wait"]}, "status": {"const": "unavailable"}}},
       "then": {"properties": {"value": {"type": "null"}}}
     },
     {
@@ -61,6 +65,10 @@
     {
       "if": {"properties": {"metric": {"const": "published_wait"}}},
       "then": {"properties": {"source_value": {"$ref": "#/$defs/widget_evidence"}}}
+    },
+    {
+      "if": {"properties": {"metric": {"const": "average_wait"}}},
+      "then": {"properties": {"source_value": {"$ref": "#/$defs/average_evidence"}}}
     }
   ],
   "$defs": {
@@ -108,6 +116,14 @@
       "properties": {
         "widget_text": {"type": "string", "maxLength": 200, "description": "Whitespace-collapsed text of the wait-time-menu widget."},
         "matches": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[+-]?\\d+$"}}
+      }
+    },
+    "average_evidence": {
+      "type": "object", "additionalProperties": false, "required": ["name", "wait_text", "timebracket"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "description": "Department name as the widget shows it."},
+        "wait_text": {"type": "string", "maxLength": 200, "description": "Whitespace-collapsed text the widget shows under its 'ER Average Wait Time' heading, such as '1 hr 25 min'. The source publishes no definition of this average."},
+        "timebracket": {"type": ["string", "null"], "maxLength": 200, "description": "The row's data-timebracket attribute as published; its meaning is unconfirmed."}
       }
     }
   }

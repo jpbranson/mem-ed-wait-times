@@ -5,6 +5,13 @@ date a document was first committed, which can be later than the work it describ
 Record creations, deprecations, renames and structural changes here; routine edits are
 tracked by each document's `generated` frontmatter and in git.
 
+## 2026-12-09
+* **Update**: The [regional collector](regional-collector.md) contract gained a second
+  Methodist metric, `average_wait` (also in
+  [er-publication.schema.json](er-publication.schema.json)), with new sections
+  "Pending deployment: average_wait" and "Research notes (checked 2026-12-09)".
+  Implemented and validated locally; not deployed.
+
 ## 2026-10-05
 * **Update**: Checked the bundle against code, git history and read-only live state,
   and corrected 16 documents: stale deployment and status statements, three wrong

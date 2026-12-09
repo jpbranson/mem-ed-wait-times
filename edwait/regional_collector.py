@@ -1,4 +1,4 @@
-"""Collect public ER wait ranges and check-in slots around Memphis.
+"""Collect public ER wait ranges, average waits and check-in slots around Memphis.
 
 Run ``python -m edwait.regional_collector --output batch.json`` for a local
 read-only collection. The separate Lambda handler writes to BUCKET, never to
@@ -27,6 +27,10 @@ USER_AGENT = ("mem-ed-wait-times/1.0 (+https://github.com/jpbranson/mem-ed-wait-
               "public ER information collector)")
 METHODIST_URL = "https://mychart.methodisthealth.org/MyChart/Scheduling/OnMyWay"
 METHODIST_API = METHODIST_URL + "/GetOnMyWayDepartmentData"
+METHODIST_CARE_URL = "https://www.methodisthealth.org/healthcare-services/Emergency-Care/"
+# The department IDs are the ones that page's own widget iframes use (observed 2026-12-09).
+METHODIST_WIDGET = ("https://mychart.methodisthealth.org/MyChart/Scheduling/EDWaitTime/EDWaitTimeWidget"
+                    "?departments=10101026,10301023,10401015,10501012,10601010")
 INQUICKER_URL = "https://southern-checkin.inquicker.com"
 INQUICKER_API = "https://apiv4.inquicker.com/v4/southern-checkin.inquicker.com"
 # Anonymous public application key from the site's JS bundle, not an account
@@ -48,7 +52,7 @@ SAINT_FRANCIS = {
     "saint-francis-memphis": ("saint-francis-hospital", "953125689"),
     "saint-francis-bartlett": ("saint-francis-hospital-bartlett", "953125690"),
 }
-EXPECTED = {**{f: ["estimated_wait_range"] for f in METHODIST},
+EXPECTED = {**{f: ["estimated_wait_range", "average_wait"] for f in METHODIST},
             **{f: ["arrival_slots"] for f in SAINT_FRANCIS},
             "forrest-city": ["published_wait"]}
 TIMEOUT = (3, 10)
@@ -74,30 +78,45 @@ class PublicHTML(HTMLParser):
 
     def __init__(self, html):
         super().__init__(convert_charrefs=True)
-        self.inputs, self.text, self.wait_text = {}, [], []
-        self._hidden, self._wait_depth = 0, 0
+        self.inputs, self.text, self.wait_text, self.departments = {}, [], [], []
+        self._hidden, self._wait_depth, self._row, self._part = 0, 0, None, None
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        classes = (attrs.get("class") or "").split()
         if tag == "input" and "name" in attrs:
             self.inputs[attrs["name"]] = attrs.get("value")
         if tag in ("script", "style"):
             self._hidden += 1
-        if tag == "h4" and "wait-time-menu" in attrs.get("class", "").split():
+        if tag == "h4" and "wait-time-menu" in classes:
             self._wait_depth += 1
+        # Methodist's ER widget: one list item per department, holding its name and wait.
+        if tag == "li" and "depAndTime" in classes:
+            self._row, self._part = {"name": [], "wait": [], "timebracket": None}, None
+            self.departments.append(self._row)
+        elif self._row is not None and tag == "span" and "depDisplayName" in classes:
+            self._part = "name"
+        elif self._row is not None and tag == "div" and "waitTimeSection" in classes:
+            self._part, self._row["timebracket"] = "wait", attrs.get("data-timebracket")
 
     def handle_endtag(self, tag):
         if tag in ("script", "style"):
             self._hidden = max(0, self._hidden - 1)
         if tag == "h4":
             self._wait_depth = max(0, self._wait_depth - 1)
+        if tag == "li":
+            self._row = self._part = None
+        elif tag == "div" or tag == "span" and self._part == "name":
+            self._part = None
 
     def handle_data(self, data):
         if not self._hidden:
             self.text.append(data)
             if self._wait_depth:
                 self.wait_text.append(data)
+            if self._part:
+                self._row[self._part].append(data)
 
 
 def utcnow():
@@ -208,6 +227,33 @@ def parse_methodist(payload, facility, batch_id):
                             "lower_bound_only": capped}
     return observation(facility, "estimated_wait_range", batch_id, METHODIST_URL,
                        METHODIST_API, **options)
+
+
+def methodist_widget(session, context=None):
+    """The widget's five ER rows by department name, as trimmed public evidence."""
+    page = PublicHTML(request(session, "GET", METHODIST_WIDGET, context).text)
+    rows = {}
+    for dep in page.departments:
+        name, wait = (" ".join(" ".join(dep[k]).split()) for k in ("name", "wait"))
+        bracket = dep["timebracket"]
+        rows.setdefault(name, []).append({"name": name, "wait_text": wait[:WIDGET_CHARS],
+                                          "timebracket": bracket and bracket[:WIDGET_CHARS]})
+    # Unknown department IDs are dropped, and a request with none valid lists every department.
+    if sorted(rows) != sorted(METHODIST.values()) or any(len(found) != 1 for found in rows.values()):
+        raise SourceError("unexpected ER widget departments")
+    return {name: found[0] for name, found in rows.items()}
+
+
+def parse_methodist_average(widget, facility, batch_id):
+    raw = widget[METHODIST[facility]]
+    # Only "N min" and "N hr M min" have been seen; anything else stays visible as evidence.
+    match = re.fullmatch(r"(?:(\d+) hr)? ?(?:(\d+) min)?", raw["wait_text"])
+    options = {"source_value": raw, "status": "invalid", "reason": "unrecognized_wait_text"}
+    if match and raw["wait_text"]:
+        hours, minutes = (int(part or 0) for part in match.groups())
+        options.update(value={"minutes": hours * 60 + minutes}, status="available", reason=None)
+    return observation(facility, "average_wait", batch_id, METHODIST_CARE_URL,
+                       METHODIST_WIDGET, **options)
 
 
 def inquicker_token(session, context=None):
@@ -370,27 +416,33 @@ def collect(batch_dt=None, context=None):
     batch_id = batch_dt.astimezone(timezone.utc).isoformat()
     records, attempts = [], {}
 
-    def capture(facility, fetch, attempted=None, shared_ms=0):
-        # Latency covers this facility's fetch and parsing plus any fetch it shares.
+    def capture(facility, sources, attempted=None):
+        # Each source is (fetch, shared_ms) and fails on its own. Latency covers that
+        # source's fetch and parsing plus any fetch it shares.
         attempted = attempted or utcnow().isoformat()
-        started = time.monotonic()
-        failure = {"error_code": None, "error_detail": None, "http_status": None}
-        try:
-            rows = fetch()
-        except COLLECTION_ERRORS as exc:
-            rows, failure = [], diagnose(exc)
-        latency = shared_ms + round((time.monotonic() - started) * 1000)
+        rows, failure = [], None
+        for fetch, shared_ms in sources:
+            started = time.monotonic()
+            try:
+                found = fetch()
+            except COLLECTION_ERRORS as exc:
+                found, failure = [], failure or diagnose(exc)
+            latency = shared_ms + round((time.monotonic() - started) * 1000)
+            for row in found:
+                row["latency_ms"] = latency
+            rows.extend(found)
         invalid = [r for r in rows if r["status"] == "invalid"]
         if invalid:
-            failure.update(error_code="invalid_source_value",
-                           error_detail=", ".join(sorted({r["reason"] for r in invalid})))
-        for row in rows:
-            row["latency_ms"] = latency
+            failure = {"error_code": "invalid_source_value",
+                       "error_detail": ", ".join(sorted({r["reason"] for r in invalid})),
+                       "http_status": None}
+        failure = failure or {"error_code": None, "error_detail": None, "http_status": None}
         records.extend(rows)
-        state = "failed" if len(invalid) == len(rows) else "partial" if invalid else "success"
+        collected = [r["metric"] for r in rows]
+        missing = set(EXPECTED[facility]) - set(collected)
+        state = "failed" if len(invalid) == len(rows) else "partial" if invalid or missing else "success"
         attempts[facility] = {"attempted_at": attempted, "state": state, **failure,
-                              "expected_metrics": EXPECTED[facility],
-                              "collected_metrics": [r["metric"] for r in rows]}
+                              "expected_metrics": EXPECTED[facility], "collected_metrics": collected}
 
     with requests.Session() as session:
         session.headers.update({"User-Agent": USER_AGENT})
@@ -400,12 +452,23 @@ def collect(batch_dt=None, context=None):
         except COLLECTION_ERRORS as exc:
             methodist, methodist_error = None, exc
         bootstrap_ms = round((time.monotonic() - started) * 1000)
+        started = time.monotonic()
+        try:
+            widget, widget_error = methodist_widget(session, context), None
+        except COLLECTION_ERRORS as exc:
+            widget, widget_error = None, exc
+        widget_ms = round((time.monotonic() - started) * 1000)
         for facility in METHODIST:
-            def fetch_methodist(facility=facility):
+            def fetch_range(facility=facility):
                 if methodist_error is not None:
                     raise methodist_error
                 return [parse_methodist(methodist, facility, batch_id)]
-            capture(facility, fetch_methodist, methodist_attempted, bootstrap_ms)
+
+            def fetch_average(facility=facility):
+                if widget_error is not None:
+                    raise widget_error
+                return [parse_methodist_average(widget, facility, batch_id)]
+            capture(facility, [(fetch_range, bootstrap_ms), (fetch_average, widget_ms)], methodist_attempted)
 
         try:
             token, token_error = inquicker_token(session, context), None
@@ -416,11 +479,11 @@ def collect(batch_dt=None, context=None):
                 if token_error is not None:
                     raise token_error
                 return [fetch_saint_francis(session, token, facility, batch_id, context)]
-            capture(facility, fetch_slots)
+            capture(facility, [(fetch_slots, 0)])
 
         def fetch_forrest():
             return [parse_forrest(request(session, "GET", FORREST_URL, context).text, batch_id)]
-        capture("forrest-city", fetch_forrest)
+        capture("forrest-city", [(fetch_forrest, 0)])
 
     summary = {"schema_version": 1, "batch_id": batch_id, "generated_at": utcnow().isoformat(),
                "duration_ms": round((time.monotonic() - run_started) * 1000),

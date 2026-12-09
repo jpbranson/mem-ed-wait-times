@@ -5,8 +5,8 @@ description: 'The separate regional collector deployed 2026-09-27 for Methodist,
 tags: [regional, collector, lambda, operations]
 status: stable
 generated:
-  by: claude-code/claude-opus-5-5
-  at: 2026-10-05T03:16:22Z
+  by: claude-code/claude-fable-5-2
+  at: 2026-12-09T16:42:15Z
 sources:
 - id: methodist-emergency
   resource: https://www.methodisthealth.org/articles/emergency-care-information
@@ -14,6 +14,9 @@ sources:
 - id: methodist-on-my-way
   resource: https://mychart.methodisthealth.org/MyChart/Scheduling/OnMyWay
   title: Methodist MyChart On My Way
+- id: methodist-emergency-care
+  resource: https://www.methodisthealth.org/healthcare-services/Emergency-Care/
+  title: Methodist Emergency Care page with the ER Average Wait Time widget
 - id: saint-francis-locations
   resource: https://www.saintfrancishealthsystem.com/services/emergency-room/emergency-room-locations
   title: Saint Francis ER locations
@@ -43,6 +46,9 @@ Implemented and validated 2026-09-27, and **deployed the same day** as Lambda
 `ed-wait-regional`, run every 15 minutes by EventBridge rule `regional_15`
 ([deployment record](#deployment-2026-09-27)). Not yet shown on the dashboard or
 used in analyses.
+A second Methodist measure, `average_wait`, was implemented and validated locally on
+2026-12-09 and is **not yet deployed**: the Lambda still runs the 2026-09-27 package
+and stores eight rows per run ([pending deployment](#pending-deployment-average_wait)).
 The dated research behind the [collector](../edwait/regional_collector.py) is in
 [Research notes](#research-notes-checked-2026-09-27).
 
@@ -51,10 +57,13 @@ The dated research behind the [collector](../edwait/regional_collector.py) is in
 | Facility slugs | Public information | Collection |
 | --- | --- | --- |
 | `methodist-university`, `methodist-north`, `methodist-south`, `methodist-germantown`, `methodist-olive-branch` | Estimated ER wait bounds; Germantown excludes the children's ED | Anonymous MyChart page and its read-only `GetOnMyWayDepartmentData` request. Match exact ER names and ED/ASAP flags; exclude Minor Medical Centers |
+| The same five Methodist slugs (implemented 2026-12-09, not yet deployed) | "ER Average Wait Time", one value per ER, shown on Methodist's Emergency Care page; no published definition | One anonymous GET of the MyChart `EDWaitTimeWidget` with the five department IDs that page's iframes use. The response must list exactly the five ER names, each once |
 | `saint-francis-memphis`, `saint-francis-bartlett` | Projected ER check-in/treatment slots, subject to triage | InQuicker anonymous public token, ER schedules and available times. Facility IDs are fixed and checked each run against the facility the schedules response includes; schedule IDs are resolved each run. No booking or patient form requests |
 | `forrest-city` | Numeric ER wait widget | Public ER page `wait-time-menu` widget. The separate 30-minute pledge is a fixed service promise and is not collected |
 
 These are a separate eight-facility collector roster in `regional_collector.py`.
+The two Methodist measures come from different requests, disagree with each other
+and are stored as separate rows; neither is converted into the other.
 The existing 20-facility Baptist collector, dashboard and analytical inputs
 remain as documented. Adding these publishers to the map and displaying their different measures is subsequent presentation work.
 
@@ -79,9 +88,13 @@ failed collection. Inspect the written result even when the exit status is 1.
 six-field Baptist schema. Each row has `schema_version` 1, a facility, metric, UTC
 batch/observation timestamps, source page/endpoint, `latency_ms`, status, reason,
 normalized `value`, and `source_value` evidence. `latency_ms` is the facility's
-request and parsing time; the five Methodist rows also include the page and data
-requests they share, and Saint Francis excludes the shared token request. Evidence
-is selected Methodist department fields; Saint Francis slot rows reduced to
+request and parsing time; Methodist rows also include the requests the five
+facilities share for that measure (page and data for the range, the widget for the
+average), and Saint Francis excludes the shared token request. `source_url` is the
+public page that shows the measure; for `average_wait` the collector requests only
+the widget in `source_endpoint`, which that page embeds. Evidence
+is selected Methodist department fields; the widget's `{name, wait_text, timebracket}`;
+Saint Francis slot rows reduced to
 `schedule-id`, `appointment-type-id`, `times` and `next-time`; or Forrest City's
 `{widget_text, matches}`, trimmed visible text kept even when nothing matched, so a
 wording change can be seen in stored data. `observed_at` means collection
@@ -91,6 +104,11 @@ time, not the source's last update or a patient's actual wait.
   A published single value has equal bounds. A capped single value becomes a
   lower bound with null upper bound, matching Methodist's "or more" display.
   No midpoint is invented. Hidden/null waits are explicitly unavailable.
+- `average_wait`: `minutes`, from the widget's displayed text (`"1 hr 25 min"` is
+  85). Zero is preserved as published, with its meaning unverified. Text that is not
+  hours and/or minutes is `invalid` / `unrecognized_wait_text` with the trimmed text
+  kept. Methodist publishes no definition, averaging window or update time for it.
+  The row's `data-timebracket` attribute is kept as evidence only.
 - `arrival_slots`: UTC `next_available_at`, sorted/deduplicated `available_slots`,
   requested 24-hour window, source schedule IDs, and display timezone
   `America/Chicago`. `max_days=1` requests the first day with available slots;
@@ -120,8 +138,11 @@ fixed description of the failed check, such as `missing or duplicate ER departme
 or `invalid JSON`; for invalid rows it lists their reasons. Details never contain
 exception text or anything copied from a source. A body that is not JSON is an
 invalid response, not a failed request. The summary also records the run's
-`duration_ms`. Every facility now has one metric, so attempts are `success` or
-`failed`; `partial` remains for a facility with several metrics. Successful source
+`duration_ms`. A facility with one metric is `success` or `failed`. The five
+Methodist facilities have two metrics from two independent sources, so one source
+failing leaves the other's row: the attempt is then `partial`, `collected_metrics`
+shows which metric is missing, and the error fields describe the first source that
+failed (invalid rows take precedence over a failed request). Successful source
 reads can still report explicitly unavailable information. A facility whose rows are all invalid is `failed` with
 `invalid_source_value`, yet those rows are still stored and listed in
 `collected_metrics`; request failures leave no row. Failures are isolated by facility; a shared Methodist
@@ -162,6 +183,19 @@ the site rather than changing headers or addresses to get around it.
 
 ## Validation and cost assessment
 
+- Second Methodist measure (2026-12-09, local only): added `average_wait` from the
+  Emergency Care page's widget, and `capture()` now takes several independent
+  sources per facility. 30 collector tests (5 new: widget parsing, wording,
+  department identity, source independence, partial and failed states) and the full
+  127-test Python suite passed. A live CLI batch at
+  `2026-12-09T16:37:08.420009+00:00`, sent with the collector's own User-Agent,
+  collected all eight facilities in 1,853 ms with 13 schema-valid rows and 9
+  requests. Methodist averages were 85, 32, 24, 74 and 37 minutes (University,
+  North, South, Germantown, Olive Branch) beside ranges of 115–175, 30–85, 20–35,
+  110–170 and 35–55; a separate browser-style request 10 seconds later showed the
+  same five averages. It would store 12,472 bytes (10,095 JSONL + 2,377 summary),
+  about 36 MB a month at 2,880 runs, with no extra S3 PUTs. Historical evidence, not
+  current readings.
 - Simplification (2026-09-27, after the hardening below): Saint Francis reads its
   schedules with the included facility instead of a separate facility lookup
   (8 requests per run instead of 10); latency is measured once per facility;
@@ -245,6 +279,26 @@ At the user's request the alarms above were added, the alert topic was given the
 display name "ED wait alerts", and a new email subscription (the user's address)
 was created at 17:31:38 UTC; the user confirmed it the same day. The facility alarm also fires if Forrest City shows its `-1` sentinel
 for an hour, since an invalid widget fails that facility.
+
+## Pending deployment: average_wait
+
+Not done as of 2026-12-09. Both steps change AWS and need the user's go-ahead:
+
+1. Extend the metric filter so a `partial` facility also counts toward
+   `regional-collector-facility-failing`. Without this a widget that stays broken
+   would leave five facilities `partial` on every run with no alert. No
+   `regional_facility_partial` line is logged by the deployed code, so this is safe
+   to do first:
+
+   ```powershell
+   aws logs put-metric-filter --log-group-name /aws/lambda/ed-wait-regional --filter-name regional-facility-failures --filter-pattern "?regional_facility_failed ?regional_facility_partial" --metric-transformations "metricName=FacilityFailures,metricNamespace=EdWait/Regional,metricValue=1,defaultValue=0"
+   ```
+
+   Update the alarm's description to say failed or partial.
+2. Rebuild the package from the commit and update the function
+   ([steps](#deployment-steps), final paragraph). The next summary should show
+   `records` 13 with eight `success`. To roll back, update the function from
+   `build/regional-20260927-9691589.zip`, the package running today.
 
 ## Deployment steps
 
@@ -379,8 +433,57 @@ not live data; recheck them before relying on them.
   [30-minute initial-assessment pledge](https://forrestcitymedicalcenter.com/er-30-minute-pledge/),
   a service target rather than a current wait. It was collected until the
   2026-09-27 simplification and no longer is.
-- **Scope.** These eight publishers are separate from the eight map-only
+- **Scope (2026-09-27).** These eight publishers are separate from the eight map-only
   nonpublishers (Regional One, Le Bonheur Children's, Memphis VA, Highland Hills,
   Alliance, CrossRidge, SMC Regional, Lauderdale) and from the 20 Baptist
   `CV_ED_Wait` facilities. No clinical equivalence between these providers'
   measures has been established.
+
+## Research notes (checked 2026-12-09)
+
+Historical findings from one day of checks; recheck them before relying on them.
+
+- **Collection status.** The 14:21 UTC batch held valid ranges for all five Methodist
+  ERs. Every full day from 2026-09-28 through 2026-12-08 has 96 stored batches, and
+  the three regional alarms were `OK`. In the 30 days of retained logs Methodist
+  failed in one run (2026-12-06 07:06 UTC, a connection error for all five).
+- **A second Methodist measure.** Methodist's
+  [Emergency Care page](https://www.methodisthealth.org/healthcare-services/Emergency-Care/),
+  not referenced by this project before, shows five cards (Germantown, Olive Branch,
+  University, North, South). Each is an iframe of
+  `https://mychart.methodisthealth.org/MyChart/Scheduling/EDWaitTime/EDWaitTimeWidget?departments=<id>`
+  with department IDs 10301023, 10601010, 10101026, 10501012 and 10401015. The
+  widget is server-rendered: a plain GET with no cookie or token returns the values
+  in the HTML under the heading "ER Average Wait Time". Several comma-separated IDs
+  return several rows. The department names equal the On My Way names. There is no
+  timestamp, definition or disclaimer. `mychart.methodisthealth.org/robots.txt`
+  returned 404 and the `www` site's rules do not cover the page.
+- **The two measures disagree.** In the same minute at 14:31 UTC, University showed
+  40 minutes on the widget against 50–80 in On My Way, and Olive Branch 27 against
+  35–95; at 16:37 UTC University showed 85 against 115–175. Neither looks derived
+  from the other, so they are stored as separate metrics.
+- **`data-timebracket`.** In every row seen it equalled the minutes divided by 15,
+  rounded down (85 gives 5, 37 gives 2, 9 gives 0). This is an inference from about
+  20 rows, not a published meaning.
+- **Unknown IDs.** In a list of IDs, unknown ones are dropped silently. When no ID
+  is valid (or the parameter is empty) the widget lists all 16 of its departments.
+  The collector therefore requires exactly the five known names.
+- **Le Bonheur is not collected (user decision, 2026-12-09).** That 16-row response
+  includes "LeBonheur Children's Emergency" twice (37 and 0 minutes at 14:40 and
+  14:47 UTC) and "Le Bonheur Germantown Emergency" (6 minutes), plus rows with
+  internal-looking names at 0 minutes. No Methodist or Le Bonheur page reviewed
+  shows a Le Bonheur ER wait or links the widget with a Le Bonheur department ID,
+  24 guessed IDs matched nothing, and nothing in the HTML tells the two identically
+  named rows apart. Methodist's
+  [emergency care information](https://www.methodisthealth.org/articles/emergency-care-information)
+  page still says the Germantown estimate does not include the Le Bonheur Children's
+  Emergency Department. Le Bonheur Children's therefore stays a map-only record
+  with "No published wait time".
+- **Saint Francis failures (observed, not investigated).** On 2026-12-07, 12-08 and
+  12-09 both Saint Francis facilities failed in the run just after 00:06 UTC, and
+  Bartlett again after 00:21 UTC, with `invalid_response` / `invalid timestamp`.
+  The `FacilityFailures` metric has counted three or more failures on every day
+  since 2026-11-02 and at most two on most earlier days. 2026-11-02 is the day
+  after US daylight saving time ended, and 00:00 UTC is now 18:00 in Memphis. The
+  failures never last an hour, so no alarm fires. The cause has not been
+  established.

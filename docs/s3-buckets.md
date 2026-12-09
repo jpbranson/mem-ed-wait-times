@@ -5,8 +5,8 @@ description: Layout, record contracts, reading rules and verification history fo
 tags: [s3, storage, data-contract]
 status: stable
 generated:
-  by: claude-code/claude-opus-5-5
-  at: 2026-10-05T03:16:22Z
+  by: claude-code/claude-fable-5-2
+  at: 2026-12-09T16:42:15Z
 ---
 
 # S3 bucket reference
@@ -79,6 +79,11 @@ run's duration. An all-failed run writes diagnostics before raising. A successfu
 batch stores about 9 KB. The first objects were written by a manual run at
 17:19:41 UTC on 2026-09-27 and by the first scheduled run at 17:21:06 UTC; the
 function's role can only put objects under these two prefixes.
+
+Implemented 2026-12-09 and not yet deployed: a second Methodist metric,
+`average_wait`, adds five rows, so a batch will hold 13 observations (two per
+Methodist facility) and about 12.5 KB. Until the function is updated, stored
+batches keep the eight rows described above.
 
 These prefixes are outside the Baptist reader and compactor. They do not extend
 the six-field `ed_wait` contract, feed `latest.json`, or alter the registry's

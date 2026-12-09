@@ -31,6 +31,7 @@ class RegionalCollectorTests(unittest.TestCase):
         self.start = collector.aware(BATCH)
         self.end = self.start + timedelta(days=1)
         self.forrest = (FIXTURES / "forrest.html").read_text(encoding="utf-8")
+        self.widget_html = (FIXTURES / "methodist-widget.html").read_text(encoding="utf-8")
 
     def methodist_record(self):
         return collector.parse_methodist(self.methodist, "methodist-university", BATCH)
@@ -38,6 +39,14 @@ class RegionalCollectorTests(unittest.TestCase):
     def university(self):
         return next(d for d in self.methodist["OnMyWayDepartments"]
                     if d["Name"] == collector.METHODIST["methodist-university"])
+
+    def widget(self, html=None):
+        session = Mock()
+        session.request.return_value = Mock(text=self.widget_html if html is None else html)
+        return collector.methodist_widget(session), session
+
+    def average_record(self, html=None):
+        return collector.parse_methodist_average(self.widget(html)[0], "methodist-university", BATCH)
 
     def saint_francis_row(self, times):
         session = Mock()
@@ -107,12 +116,15 @@ class RegionalCollectorTests(unittest.TestCase):
     def test_one_changed_methodist_department_does_not_drop_other_hospitals(self):
         self.university()["CanShowWaitInfo"] = None
         with patch.object(collector, "methodist_payload", return_value=self.methodist), \
+             patch.object(collector, "methodist_widget", return_value=self.widget()[0]), \
              patch.object(collector, "inquicker_token", side_effect=requests.Timeout()), \
              patch.object(collector, "request", side_effect=requests.HTTPError()):
             records, summary = collector.collect(self.start)
-        self.assertEqual(len(records), 4)
-        self.assertEqual(summary["success"], 4)
-        self.assertEqual(summary["attempts"]["methodist-university"]["error_code"], "invalid_response")
+        self.assertEqual(len(records), 9)
+        self.assertEqual((summary["success"], summary["partial"]), (4, 1))
+        attempt = summary["attempts"]["methodist-university"]
+        self.assertEqual((attempt["state"], attempt["error_code"]), ("partial", "invalid_response"))
+        self.assertEqual(attempt["collected_metrics"], ["average_wait"])
 
     def test_methodist_bootstrap_uses_fresh_session_token_and_read_only_post(self):
         session = Mock()
@@ -127,6 +139,102 @@ class RegionalCollectorTests(unittest.TestCase):
         self.assertEqual(call.kwargs["data"]["__RequestVerificationToken"], "fresh-token")
         self.assertEqual(call.kwargs["data"]["rfvId"], "fresh-id")
         self.assertEqual(call.kwargs["timeout"], (3, 10))
+
+    def test_methodist_widget_reads_the_five_published_departments_in_one_get(self):
+        widget, session = self.widget()
+        self.assertEqual(session.request.call_args.args, ("GET", collector.METHODIST_WIDGET))
+        self.assertEqual(session.request.call_args.kwargs, {"timeout": (3, 10)})
+        expected = [85, 32, 24, 74, 37]
+        for slug, minutes in zip(collector.METHODIST, expected):
+            record = collector.parse_methodist_average(widget, slug, BATCH)
+            self.assertEqual((record["metric"], record["status"]), ("average_wait", "available"))
+            self.assertEqual(record["value"], {"minutes": minutes})
+            self.assertEqual(record["source_url"], collector.METHODIST_CARE_URL)
+            self.assertEqual(record["source_endpoint"], collector.METHODIST_WIDGET)
+        self.assertEqual(self.average_record()["source_value"],
+                         {"name": "Methodist University Emergency Department",
+                          "wait_text": "1 hr 25 min", "timebracket": "5"})
+
+    def test_methodist_average_keeps_zero_and_hours_and_rejects_other_wording(self):
+        shown = '<span class="waitTimeNumber">1</span><span class="waitTimeUnit"> hr</span> ' \
+                '<span class="waitTimeNumber">25</span><span class="waitTimeUnit"> min</span>'
+        self.assertEqual(self.widget_html.count(shown), 1)
+        for text, minutes in [("0 min", 0), ("2 hr", 120), ("10 hr 5 min", 605)]:
+            with self.subTest(text=text):
+                self.assertEqual(self.average_record(self.widget_html.replace(shown, text))["value"],
+                                 {"minutes": minutes})
+        for text in ("", "Closed", "-5 min", "4+ hr", "1.5 hr", "25 mins", "25 min or more", "x" * 500):
+            with self.subTest(text=text):
+                record = self.average_record(self.widget_html.replace(shown, text))
+                self.assertEqual((record["status"], record["reason"], record["value"]),
+                                 ("invalid", "unrecognized_wait_text", None))
+                self.assertEqual(record["source_value"]["wait_text"], text[:collector.WIDGET_CHARS])
+        # A row without the wait section or its bracket is still evidence, not a wait.
+        record = self.average_record(self.widget_html.replace('class="waitTimeSection" data-timebracket="5"', ""))
+        self.assertEqual((record["status"], record["source_value"]["wait_text"],
+                          record["source_value"]["timebracket"]), ("invalid", "", None))
+
+    def test_methodist_widget_rejects_missing_extra_and_duplicate_departments(self):
+        start = self.widget_html.index('<li class="depAndTime">')
+        row = self.widget_html[start:self.widget_html.index("</li>", start) + len("</li>")]
+        self.assertIn("Methodist University Emergency Department", row)
+        # With no valid department ID the widget lists every department, including these.
+        extra = row.replace("Methodist University Emergency Department", "LeBonheur Children&#39;s Emergency")
+        script = '<script>document.write("' + row.replace('"', '\\"').replace("\n", " ") + '")</script>'
+        cases = {"missing": self.widget_html.replace(row, ""), "duplicate": self.widget_html.replace(row, row + row),
+                 "extra": self.widget_html.replace(row, row + extra),
+                 "renamed": self.widget_html.replace("Methodist North Emergency", "Methodist North Minor Medical Center"),
+                 "only in a script": self.widget_html.replace(row, script),
+                 "another page": self.forrest, "refusal": "<h1>Access denied</h1>"}
+        for case, html in cases.items():
+            with self.subTest(case=case):
+                with self.assertRaises(collector.SourceError) as caught:
+                    self.widget(html)
+                self.assertEqual(str(caught.exception), "unexpected ER widget departments")
+
+    def test_methodist_sources_fail_independently_and_the_facility_is_partial(self):
+        blocked = requests.HTTPError(response=Mock(status_code=403))
+        for payload, widget, metric, error in [
+                ({"return_value": self.methodist}, {"side_effect": blocked}, "estimated_wait_range",
+                 ("request_failed", "http_error", 403)),
+                ({"side_effect": requests.Timeout()}, {"return_value": self.widget()[0]}, "average_wait",
+                 ("request_failed", "timeout", None))]:
+            with self.subTest(kept=metric), \
+                 patch.object(collector, "methodist_payload", **payload), \
+                 patch.object(collector, "methodist_widget", **widget), \
+                 patch.object(collector, "inquicker_token", side_effect=requests.Timeout()), \
+                 patch.object(collector, "request", side_effect=requests.HTTPError()):
+                records, summary = collector.collect(self.start)
+                self.assertEqual([(r["metric"], r["status"]) for r in records], [(metric, "available")] * 5)
+                self.assertEqual((summary["success"], summary["partial"], summary["failed"]), (0, 5, 3))
+                for facility in collector.METHODIST:
+                    attempt = summary["attempts"][facility]
+                    self.assertEqual((attempt["state"], attempt["collected_metrics"]), ("partial", [metric]))
+                    self.assertEqual(attempt["expected_metrics"], ["estimated_wait_range", "average_wait"])
+                    self.assertEqual((attempt["error_code"], attempt["error_detail"], attempt["http_status"]), error)
+
+    def test_methodist_invalid_average_is_partial_and_both_failed_sources_fail_the_facility(self):
+        html = self.widget_html.replace('<span class="waitTimeNumber">24</span>', "Closed")
+        with patch.object(collector, "methodist_payload", return_value=self.methodist), \
+             patch.object(collector, "methodist_widget", return_value=self.widget(html)[0]), \
+             patch.object(collector, "inquicker_token", side_effect=requests.Timeout()), \
+             patch.object(collector, "request", side_effect=requests.HTTPError()):
+            records, summary = collector.collect(self.start)
+        attempt = summary["attempts"]["methodist-south"]
+        self.assertEqual((attempt["state"], attempt["error_code"], attempt["error_detail"], attempt["http_status"]),
+                         ("partial", "invalid_source_value", "unrecognized_wait_text", None))
+        self.assertEqual(attempt["collected_metrics"], ["estimated_wait_range", "average_wait"])
+        self.assertEqual((len(records), summary["success"], summary["partial"]), (10, 4, 1))
+        # The first failed source is the one recorded.
+        with patch.object(collector, "methodist_payload", side_effect=requests.Timeout()), \
+             patch.object(collector, "methodist_widget", side_effect=collector.SourceError("unexpected ER widget departments")), \
+             patch.object(collector, "inquicker_token", side_effect=requests.Timeout()), \
+             patch.object(collector, "request", side_effect=requests.HTTPError()):
+            records, summary = collector.collect(self.start)
+        attempt = summary["attempts"]["methodist-south"]
+        self.assertEqual((records, summary["failed"]), ([], 8))
+        self.assertEqual((attempt["state"], attempt["error_detail"], attempt["collected_metrics"]),
+                         ("failed", "timeout", []))
 
     def test_inquicker_fixtures_match_facility_and_emergency_service(self):
         for name, facility, schedule in [("saint-francis-hospital", "953125689", "17"),
@@ -197,6 +305,7 @@ class RegionalCollectorTests(unittest.TestCase):
     def test_invalid_forrest_widget_fails_the_facility_but_keeps_its_evidence(self):
         response = Mock(text=self.forrest)
         with patch.object(collector, "methodist_payload", return_value=self.methodist), \
+             patch.object(collector, "methodist_widget", return_value=self.widget()[0]), \
              patch.object(collector, "inquicker_token", side_effect=requests.Timeout()), \
              patch.object(collector, "request", return_value=response):
             records, summary = collector.collect(self.start)
@@ -204,7 +313,7 @@ class RegionalCollectorTests(unittest.TestCase):
         self.assertEqual((attempt["state"], attempt["error_code"], attempt["error_detail"]),
                          ("failed", "invalid_source_value", "negative_wait_sentinel"))
         self.assertEqual(attempt["collected_metrics"], ["published_wait"])
-        self.assertEqual(len(records), 6)
+        self.assertEqual(len(records), 11)
 
     def test_inquicker_wrong_missing_duplicate_past_and_naive_slots_are_rejected(self):
         payload = fixture("saint-francis-hospital-times.json")
@@ -252,10 +361,11 @@ class RegionalCollectorTests(unittest.TestCase):
 
     def test_partial_outage_preserves_other_facilities_and_records_all_attempts(self):
         with patch.object(collector, "methodist_payload", return_value=self.methodist), \
+             patch.object(collector, "methodist_widget", return_value=self.widget()[0]), \
              patch.object(collector, "inquicker_token", side_effect=requests.Timeout()), \
              patch.object(collector, "request", side_effect=requests.HTTPError()):
             records, summary = collector.collect(self.start)
-        self.assertEqual(len(records), 5)
+        self.assertEqual(len(records), 10)
         self.assertEqual(summary["success"], 5)
         self.assertEqual(summary["failed"], 3)
         self.assertEqual(set(summary["attempts"]), set(collector.EXPECTED))
@@ -296,14 +406,15 @@ class RegionalCollectorTests(unittest.TestCase):
     def test_latency_is_timed_per_facility_and_includes_the_shared_bootstrap(self):
         # Every clock read advances 100 ms.
         with patch.object(collector, "methodist_payload", return_value=self.methodist), \
+             patch.object(collector, "methodist_widget", return_value=self.widget()[0]), \
              patch.object(collector, "inquicker_token", side_effect=requests.Timeout()), \
              patch.object(collector, "request", return_value=Mock(text=self.forrest.replace("<span>-1", "<span>7"))), \
              patch.object(collector.time, "monotonic", side_effect=itertools.count(0, 0.1)):
             records, _ = collector.collect(self.start)
-        latency = {r["facility"]: r["latency_ms"] for r in records}
-        # Methodist rows: the shared page and data fetch (100 ms) plus their own parse (100 ms).
-        self.assertEqual({latency[f] for f in collector.METHODIST}, {200})
-        self.assertEqual(latency["forrest-city"], 100)
+        latency = {(r["facility"], r["metric"]): r["latency_ms"] for r in records}
+        # Methodist rows: the fetch their measure shares (100 ms) plus their own parse (100 ms).
+        self.assertEqual({latency[f, m] for f in collector.METHODIST for m in collector.EXPECTED[f]}, {200})
+        self.assertEqual(latency["forrest-city", "published_wait"], 100)
 
     def test_deadline_skips_network_and_reports_all_facilities(self):
         context = Mock()
@@ -379,6 +490,11 @@ class RegionalCollectorTests(unittest.TestCase):
         for html in (self.forrest, self.forrest.replace("<span>-1", "<span>0"),
                      self.forrest.replace("wait-time-menu", "changed")):
             records.append(collector.parse_forrest(html, BATCH))
+        records += [collector.parse_methodist_average(self.widget()[0], slug, BATCH) for slug in collector.METHODIST]
+        for html in (self.widget_html.replace('<span class="waitTimeNumber">24</span>', "Closed"),
+                     self.widget_html.replace('class="waitTimeSection" data-timebracket="5"', "")):
+            records += [collector.parse_methodist_average(self.widget(html)[0], slug, BATCH)
+                        for slug in ("methodist-university", "methodist-south")]
         for record in records:
             record["latency_ms"] = 1
         return records
@@ -391,7 +507,8 @@ class RegionalCollectorTests(unittest.TestCase):
         self.assertEqual({(r["metric"], r["status"]) for r in records}, {
             ("estimated_wait_range", "available"), ("estimated_wait_range", "unavailable"),
             ("estimated_wait_range", "invalid"), ("arrival_slots", "available"), ("arrival_slots", "unavailable"),
-            ("published_wait", "available"), ("published_wait", "invalid")})
+            ("published_wait", "available"), ("published_wait", "invalid"),
+            ("average_wait", "available"), ("average_wait", "invalid")})
         for record in records:
             with self.subTest(metric=record["metric"], status=record["status"], reason=record["reason"]):
                 validator.validate(record)
@@ -401,6 +518,11 @@ class RegionalCollectorTests(unittest.TestCase):
         self.assertTrue(list(validator.iter_errors(bad)))
         wait = next(r for r in records if r["metric"] == "published_wait")
         bad = copy.deepcopy(wait); bad["value"] = {"minutes": -1}
+        self.assertTrue(list(validator.iter_errors(bad)))
+        average = next(r for r in records if r["metric"] == "average_wait")
+        bad = copy.deepcopy(average); bad["value"] = {"lower_minutes": 5, "upper_minutes": 20, "lower_bound_only": False}
+        self.assertTrue(list(validator.iter_errors(bad)))
+        bad = copy.deepcopy(average); bad["source_value"] = {"widget_text": "1 hr 25 min", "matches": []}
         self.assertTrue(list(validator.iter_errors(bad)))
         closed = next(r for r in records if r["metric"] == "arrival_slots" and r["status"] == "unavailable")
         bad = copy.deepcopy(closed); bad["value"]["slots_beyond_window"] = 1

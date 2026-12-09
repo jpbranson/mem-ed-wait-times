@@ -71,7 +71,8 @@ document by kind, and [scripts/okf.py](scripts/okf.py) checks the bundle in the 
 - [Map-only ER directory](docs/map-facilities-2026-09-27.md): eight Memphis-area ERs
   without published waits, their dated evidence and square map markers (published 2026-09-27).
 - [Regional publication schema](docs/er-publication.schema.json): ranges, arrival
-  slots and a numeric wait from the regional collector (deployed 2026-09-27).
+  slots and a numeric wait from the regional collector (deployed 2026-09-27), plus
+  Methodist's average wait (implemented 2026-12-09, not yet deployed).
 - [Development instructions](AGENTS.md): how to keep the plan and data
   documentation aligned with implementation.
 
@@ -82,7 +83,8 @@ document by kind, and [scripts/okf.py](scripts/okf.py) checks the bundle in the 
   [operation/validation notes](docs/regional-collector.md): five Methodist wait
   ranges, two Saint Francis slot listings, and Forrest City's wait widget
   (Lambda `ed-wait-regional`, every 15 minutes since 2026-09-27; separate record
-  contract; not yet shown on the dashboard)
+  contract; not yet shown on the dashboard). A second Methodist measure, its
+  "ER Average Wait Time", is implemented but not yet deployed
 - [Daily compactor](lambda_function.py)
 - [Shared historical reader](edwait/data.py) and [facility registry](edwait/facilities.json)
 - [Latest publisher](edwait/latest.py) and [browser refresh](dashboard/latest.mjs)
