@@ -9,8 +9,7 @@ tracked by each document's `generated` frontmatter and in git.
 * **Update**: The [regional collector](regional-collector.md) contract gained a second
   Methodist metric, `average_wait` (also in
   [er-publication.schema.json](er-publication.schema.json)), with new sections
-  "Pending deployment: average_wait" and "Research notes (checked 2026-12-09)".
-  Implemented and validated locally; not deployed.
+  "Deployment (2026-12-09)" and "Research notes (checked 2026-12-09)".
 
 ## 2026-10-05
 * **Update**: Checked the bundle against code, git history and read-only live state,

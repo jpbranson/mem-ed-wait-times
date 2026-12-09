@@ -6,7 +6,7 @@ tags: [regional, collector, lambda, operations]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-09T16:42:15Z
+  at: 2026-12-09T17:22:36Z
 sources:
 - id: methodist-emergency
   resource: https://www.methodisthealth.org/articles/emergency-care-information
@@ -46,9 +46,9 @@ Implemented and validated 2026-09-27, and **deployed the same day** as Lambda
 `ed-wait-regional`, run every 15 minutes by EventBridge rule `regional_15`
 ([deployment record](#deployment-2026-09-27)). Not yet shown on the dashboard or
 used in analyses.
-A second Methodist measure, `average_wait`, was implemented and validated locally on
-2026-12-09 and is **not yet deployed**: the Lambda still runs the 2026-09-27 package
-and stores eight rows per run ([pending deployment](#pending-deployment-average_wait)).
+A second Methodist measure, `average_wait`, was added and **deployed on 2026-12-09**;
+runs from 17:21 UTC that day store 13 rows instead of eight
+([deployment record](#deployment-2026-12-09)).
 The dated research behind the [collector](../edwait/regional_collector.py) is in
 [Research notes](#research-notes-checked-2026-09-27).
 
@@ -57,7 +57,7 @@ The dated research behind the [collector](../edwait/regional_collector.py) is in
 | Facility slugs | Public information | Collection |
 | --- | --- | --- |
 | `methodist-university`, `methodist-north`, `methodist-south`, `methodist-germantown`, `methodist-olive-branch` | Estimated ER wait bounds; Germantown excludes the children's ED | Anonymous MyChart page and its read-only `GetOnMyWayDepartmentData` request. Match exact ER names and ED/ASAP flags; exclude Minor Medical Centers |
-| The same five Methodist slugs (implemented 2026-12-09, not yet deployed) | "ER Average Wait Time", one value per ER, shown on Methodist's Emergency Care page; no published definition | One anonymous GET of the MyChart `EDWaitTimeWidget` with the five department IDs that page's iframes use. The response must list exactly the five ER names, each once |
+| The same five Methodist slugs (since 2026-12-09) | "ER Average Wait Time", one value per ER, shown on Methodist's Emergency Care page; no published definition | One anonymous GET of the MyChart `EDWaitTimeWidget` with the five department IDs that page's iframes use. The response must list exactly the five ER names, each once |
 | `saint-francis-memphis`, `saint-francis-bartlett` | Projected ER check-in/treatment slots, subject to triage | InQuicker anonymous public token, ER schedules and available times. Facility IDs are fixed and checked each run against the facility the schedules response includes; schedule IDs are resolved each run. No booking or patient form requests |
 | `forrest-city` | Numeric ER wait widget | Public ER page `wait-time-menu` widget. The separate 30-minute pledge is a fixed service promise and is not collected |
 
@@ -195,7 +195,9 @@ the site rather than changing headers or addresses to get around it.
   110–170 and 35–55; a separate browser-style request 10 seconds later showed the
   same five averages. It would store 12,472 bytes (10,095 JSONL + 2,377 summary),
   about 36 MB a month at 2,880 runs, with no extra S3 PUTs. Historical evidence, not
-  current readings.
+  current readings. The first deployed run, at `2026-12-09T17:21:06.829179+00:00`
+  from AWS, also collected all eight facilities (2,062 ms; 13 schema-valid rows;
+  10,040 + 2,377 bytes stored; 102 MB of the 128 MB memory used).
 - Simplification (2026-09-27, after the hardening below): Saint Francis reads its
   schedules with the included facility instead of a separate facility lookup
   (8 requests per run instead of 10); latency is measured once per facility;
@@ -263,9 +265,9 @@ following the steps below, all in `us-east-1`:
 | --- | --- |
 | IAM role `ed-wait-regional-collector` (created 17:18:19 UTC) | Trusted by Lambda; managed `AWSLambdaBasicExecutionRole` for logs; inline `RegionalPublicationWrites` allows only `s3:PutObject` on `mem-ed-wait-times/raw/er_publications/*` and `mem-ed-wait-times/operations/er_publications/*` |
 | Log group `/aws/lambda/ed-wait-regional` | 30-day retention |
-| Lambda `ed-wait-regional` | Python 3.14, x86_64, 128 MB, 60 s, handler `edwait.regional_collector.lambda_handler`, `BUCKET=mem-ed-wait-times`; asynchronous retries 0. Package `build/regional-20260927-9691589.zip` from commit `9691589` (0.66 MB), `CodeSha256` `gW+Iwtp91XHo3V+uaGjxH8On0NDGd0IsdwOFiKDSknQ=` |
+| Lambda `ed-wait-regional` | Python 3.14, x86_64, 128 MB, 60 s, handler `edwait.regional_collector.lambda_handler`, `BUCKET=mem-ed-wait-times`; asynchronous retries 0. Package `build/regional-20260927-9691589.zip` from commit `9691589` (0.66 MB), `CodeSha256` `gW+Iwtp91XHo3V+uaGjxH8On0NDGd0IsdwOFiKDSknQ=`. Code replaced on [2026-12-09](#deployment-2026-12-09) |
 | EventBridge rule `regional_15` (enabled 17:20:39 UTC) | `rate(15 minutes)`, target `ed-wait-regional`; Lambda permission `regional-15` allows only this rule |
-| Metric filter `regional-facility-failures` | On the log group: each `regional_facility_failed` line adds 1 to `EdWait/Regional` `FacilityFailures` (0 for other lines) |
+| Metric filter `regional-facility-failures` | On the log group: each `regional_facility_failed` line adds 1 to `EdWait/Regional` `FacilityFailures` (0 for other lines). Since [2026-12-09](#deployment-2026-12-09) `regional_facility_partial` lines count too |
 | CloudWatch alarms (added about 17:30 UTC) | `regional-collector-failed-run`: Lambda `Errors` ≥ 1 in 15 minutes (every facility failed, or a crash). `regional-collector-facility-failing`: `FacilityFailures` ≥ 1 in four consecutive 15-minute periods (some facility failed in every run for an hour). `regional-collector-stopped`: no invocations in an hour (missing data counts as breaching). All email SNS topic `dashboard-dispatch-alerts` |
 
 Before the deployment, the role, function, rule and log group did not exist and
@@ -280,25 +282,28 @@ display name "ED wait alerts", and a new email subscription (the user's address)
 was created at 17:31:38 UTC; the user confirmed it the same day. The facility alarm also fires if Forrest City shows its `-1` sentinel
 for an hour, since an invalid widget fails that facility.
 
-## Pending deployment: average_wait
+## Deployment (2026-12-09)
 
-Not done as of 2026-12-09. Both steps change AWS and need the user's go-ahead:
+Run by Claude at the user's request with the local AWS CLI (root credentials), in
+`us-east-1`, to ship `average_wait` (commit `30c246f`):
 
-1. Extend the metric filter so a `partial` facility also counts toward
-   `regional-collector-facility-failing`. Without this a widget that stays broken
-   would leave five facilities `partial` on every run with no alert. No
-   `regional_facility_partial` line is logged by the deployed code, so this is safe
-   to do first:
+1. 17:15 UTC: the metric filter's pattern became
+   `?regional_facility_failed ?regional_facility_partial`, so a `partial` facility
+   also counts toward `regional-collector-facility-failing`. Without this a widget
+   that stays broken would leave five facilities `partial` on every run with no
+   alert. `aws logs test-metric-filter` matched a failed and a partial line and not
+   the summary line. The alarm kept its settings and state (`OK`); its description
+   now says failed or partial.
+2. 17:16:35 UTC: `update-function-code` from `build/regional-20261209-30c246f.zip`
+   (0.69 MB), `CodeSha256` `M45/u68M7Elv4SV1XV+u2h+DiqYbe4Q+bzsYCTebbUo=`. Its
+   collector module is byte-identical to the commit. The package has the same
+   `requests` 2.34.2 and `urllib3` 2.8.0 as before and newer patch releases of
+   certifi, charset-normalizer and idna.
+3. The first scheduled run on the new code, at 17:21:06 UTC, succeeded for all
+   eight facilities with 13 schema-valid rows, and the three regional alarms were
+   `OK` afterwards.
 
-   ```powershell
-   aws logs put-metric-filter --log-group-name /aws/lambda/ed-wait-regional --filter-name regional-facility-failures --filter-pattern "?regional_facility_failed ?regional_facility_partial" --metric-transformations "metricName=FacilityFailures,metricNamespace=EdWait/Regional,metricValue=1,defaultValue=0"
-   ```
-
-   Update the alarm's description to say failed or partial.
-2. Rebuild the package from the commit and update the function
-   ([steps](#deployment-steps), final paragraph). The next summary should show
-   `records` 13 with eight `success`. To roll back, update the function from
-   `build/regional-20260927-9691589.zip`, the package running today.
+To roll back the code, update the function from `build/regional-20260927-9691589.zip`.
 
 ## Deployment steps
 
@@ -372,7 +377,7 @@ over root keys for these commands. From the repository root in PowerShell, `us-e
 
    ```powershell
    $topic = "arn:aws:sns:us-east-1:666037347522:dashboard-dispatch-alerts"
-   aws logs put-metric-filter --log-group-name /aws/lambda/ed-wait-regional --filter-name regional-facility-failures --filter-pattern regional_facility_failed --metric-transformations "metricName=FacilityFailures,metricNamespace=EdWait/Regional,metricValue=1,defaultValue=0"
+   aws logs put-metric-filter --log-group-name /aws/lambda/ed-wait-regional --filter-name regional-facility-failures --filter-pattern "?regional_facility_failed ?regional_facility_partial" --metric-transformations "metricName=FacilityFailures,metricNamespace=EdWait/Regional,metricValue=1,defaultValue=0"
    aws cloudwatch put-metric-alarm --alarm-name regional-collector-failed-run --namespace AWS/Lambda --metric-name Errors --dimensions Name=FunctionName,Value=ed-wait-regional --statistic Sum --period 900 --evaluation-periods 1 --threshold 1 --comparison-operator GreaterThanOrEqualToThreshold --treat-missing-data notBreaching --alarm-actions $topic
    aws cloudwatch put-metric-alarm --alarm-name regional-collector-facility-failing --namespace EdWait/Regional --metric-name FacilityFailures --statistic Sum --period 900 --evaluation-periods 4 --datapoints-to-alarm 4 --threshold 1 --comparison-operator GreaterThanOrEqualToThreshold --treat-missing-data notBreaching --alarm-actions $topic
    aws cloudwatch put-metric-alarm --alarm-name regional-collector-stopped --namespace AWS/Lambda --metric-name Invocations --dimensions Name=FunctionName,Value=ed-wait-regional --statistic Sum --period 3600 --evaluation-periods 1 --threshold 1 --comparison-operator LessThanThreshold --treat-missing-data breaching --alarm-actions $topic

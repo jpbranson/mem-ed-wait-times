@@ -6,7 +6,7 @@ tags: [s3, storage, data-contract]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-09T16:42:15Z
+  at: 2026-12-09T17:22:36Z
 ---
 
 # S3 bucket reference
@@ -67,23 +67,19 @@ raw/er_publications/dt=YYYY-MM-DD/YYYYMMDDTHHMMSSffffffZ.jsonl
 operations/er_publications/dt=YYYY-MM-DD/YYYYMMDDTHHMMSSffffffZ.json
 ```
 
-Its eight expected observations, one per facility, are five Methodist ranges, two
-Saint Francis arrival-slot listings and Forrest City's wait widget (its pledge has
-not been collected since 2026-09-27). [er-publication.schema.json](er-publication.schema.json) defines normalized
+Its 13 expected observations are a range and an average wait for each of five
+Methodist facilities, two Saint Francis arrival-slot listings and Forrest City's
+wait widget (its pledge has not been collected since 2026-09-27). Batches before
+17:21 UTC on 2026-12-09 hold eight, without the Methodist averages. [er-publication.schema.json](er-publication.schema.json) defines normalized
 values, original source evidence, unavailable/invalid states and source provenance.
 Raw is UTF-8 `application/x-ndjson`; summary is `application/json`. Filenames and
 partitions use UTC batch start, including microseconds in filenames. Attempt
 summaries include all eight facilities, even failed requests, each with an error
 code, a collector-defined detail and any HTTP status; the summary also records the
 run's duration. An all-failed run writes diagnostics before raising. A successful
-batch stores about 9 KB. The first objects were written by a manual run at
+batch stores about 12.5 KB (about 9 KB before 2026-12-09). The first objects were written by a manual run at
 17:19:41 UTC on 2026-09-27 and by the first scheduled run at 17:21:06 UTC; the
 function's role can only put objects under these two prefixes.
-
-Implemented 2026-12-09 and not yet deployed: a second Methodist metric,
-`average_wait`, adds five rows, so a batch will hold 13 observations (two per
-Methodist facility) and about 12.5 KB. Until the function is updated, stored
-batches keep the eight rows described above.
 
 These prefixes are outside the Baptist reader and compactor. They do not extend
 the six-field `ed_wait` contract, feed `latest.json`, or alter the registry's
