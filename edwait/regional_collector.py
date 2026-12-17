@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import boto3
 import requests
@@ -52,6 +53,9 @@ SAINT_FRANCIS = {
     "saint-francis-memphis": ("saint-francis-hospital", "953125689"),
     "saint-francis-bartlett": ("saint-francis-hospital-bartlett", "953125690"),
 }
+# InQuicker lists the calendar day written in `from` and ignores its time and offset
+# (observed 2026-12-17), so the request must carry the hospitals' local date.
+CENTRAL = ZoneInfo("America/Chicago")
 EXPECTED = {**{f: ["estimated_wait_range", "average_wait"] for f in METHODIST},
             **{f: ["arrival_slots"] for f in SAINT_FRANCIS},
             "forrest-city": ["published_wait"]}
@@ -320,7 +324,8 @@ def parse_slots(payload, schedule_ids, start, end):
             # set next_available_at) rather than failing the facility or listing them.
             (slots if instant < end else beyond).add(instant.isoformat())
         next_time = row["next-time"]
-        if next_time is not None:
+        # A listing with no slots carries an empty string here (observed 2026-12-17).
+        if next_time not in (None, ""):
             instant = aware(next_time)
             if instant < start:
                 raise SourceError("expired next slot")
@@ -348,8 +353,9 @@ def fetch_saint_francis(session, token, facility, batch_id, context=None):
     end = start + timedelta(days=1)
     endpoint = INQUICKER_API + "/available-appointment-times"
     payload = json_body(request(session, "GET", endpoint, context, headers=headers, params={
-        "schedule_ids[]": schedules, "max_days": 1, "from": start.isoformat(),
-        "to": end.isoformat(), "context": "patient"}))
+        "schedule_ids[]": schedules, "max_days": 1,
+        "from": start.astimezone(CENTRAL).isoformat(),
+        "to": end.astimezone(CENTRAL).isoformat(), "context": "patient"}))
     # Check-in slots are projected times subject to triage, not waits: keep absolute
     # timestamps and never convert time until a slot into a wait.
     value = parse_slots(payload, schedules, start, end)

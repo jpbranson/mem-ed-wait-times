@@ -302,6 +302,41 @@ class RegionalCollectorTests(unittest.TestCase):
             self.assertEqual(calls[1].kwargs["params"]["schedule_ids[]"], ["17"])
             self.assertNotIn("ephemeral", json.dumps(row))
 
+    def test_saint_francis_request_carries_the_central_date_after_utc_midnight(self):
+        # The source lists the day written in `from`; a UTC date is tomorrow after 6 or 7 pm Central.
+        for now, sent_from, sent_to, slot in [
+                ("2026-12-17T00:06:07+00:00", "2026-12-16T18:06:07-06:00", "2026-12-17T18:06:07-06:00",
+                 "2026-12-16T19:00:00-06:00"),
+                ("2026-09-28T00:06:07+00:00", "2026-09-27T19:06:07-05:00", "2026-09-28T19:06:07-05:00",
+                 "2026-09-27T20:00:00-05:00")]:
+            session = Mock()
+            responses = [Mock(), Mock()]
+            times = [{"schedule-id": "17", "appointment-type-id": "", "times": [slot], "next-time": slot}]
+            for response, payload in zip(responses, [fixture("saint-francis-hospital-schedules.json"), times]):
+                response.json.return_value = payload
+            session.request.side_effect = responses
+            with self.subTest(now=now), patch.object(collector, "utcnow", return_value=collector.aware(now)):
+                row = collector.fetch_saint_francis(session, "ephemeral", "saint-francis-memphis", now)
+                params = session.request.call_args_list[1].kwargs["params"]
+                self.assertEqual((params["from"], params["to"]), (sent_from, sent_to))
+                # Stored windows and slots stay in UTC, as in earlier rows.
+                self.assertEqual(row["value"]["window_start"], now)
+                self.assertEqual(row["value"]["next_available_at"],
+                                 collector.aware(slot).isoformat())
+
+    def test_inquicker_empty_listing_with_blank_next_time_is_no_slots_not_a_failure(self):
+        # Response body captured 2026-12-17 for a day with no listed slots.
+        captured = json.loads('[{"schedule-id":"17","appointment-type-id":"","next-time":"","times":[]}]')
+        value = collector.parse_slots(captured, ["17"], self.start, self.end)
+        self.assertIsNone(value["next_available_at"])
+        self.assertEqual(value["available_slots"], [])
+        row, _ = self.saint_francis_row(captured)
+        self.assertEqual((row["status"], row["reason"]), ("unavailable", "no_slots_returned"))
+        self.assertEqual(row["source_value"][0]["next-time"], "")
+        captured[0]["next-time"] = "soon"
+        with self.assertRaises(ValueError):
+            collector.parse_slots(captured, ["17"], self.start, self.end)
+
     def test_invalid_forrest_widget_fails_the_facility_but_keeps_its_evidence(self):
         response = Mock(text=self.forrest)
         with patch.object(collector, "methodist_payload", return_value=self.methodist), \

@@ -6,7 +6,7 @@ tags: [regional, collector, lambda, operations]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-09T17:22:36Z
+  at: 2026-12-17T10:17:00Z
 sources:
 - id: methodist-emergency
   resource: https://www.methodisthealth.org/articles/emergency-care-information
@@ -49,6 +49,9 @@ used in analyses.
 A second Methodist measure, `average_wait`, was added and **deployed on 2026-12-09**;
 runs from 17:21 UTC that day store 13 rows instead of eight
 ([deployment record](#deployment-2026-12-09)).
+A fix for Saint Francis evening rows that list the wrong day's slots was
+**implemented and locally validated on 2026-12-17 and is not deployed**; the Lambda
+still stores those rows ([research notes](#research-notes-checked-2026-12-17)).
 The dated research behind the [collector](../edwait/regional_collector.py) is in
 [Research notes](#research-notes-checked-2026-09-27).
 
@@ -58,7 +61,7 @@ The dated research behind the [collector](../edwait/regional_collector.py) is in
 | --- | --- | --- |
 | `methodist-university`, `methodist-north`, `methodist-south`, `methodist-germantown`, `methodist-olive-branch` | Estimated ER wait bounds; Germantown excludes the children's ED | Anonymous MyChart page and its read-only `GetOnMyWayDepartmentData` request. Match exact ER names and ED/ASAP flags; exclude Minor Medical Centers |
 | The same five Methodist slugs (since 2026-12-09) | "ER Average Wait Time", one value per ER, shown on Methodist's Emergency Care page; no published definition | One anonymous GET of the MyChart `EDWaitTimeWidget` with the five department IDs that page's iframes use. The response must list exactly the five ER names, each once |
-| `saint-francis-memphis`, `saint-francis-bartlett` | Projected ER check-in/treatment slots, subject to triage | InQuicker anonymous public token, ER schedules and available times. Facility IDs are fixed and checked each run against the facility the schedules response includes; schedule IDs are resolved each run. No booking or patient form requests |
+| `saint-francis-memphis`, `saint-francis-bartlett` | Projected ER check-in/treatment slots, subject to triage | InQuicker anonymous public token, ER schedules and available times. Facility IDs are fixed and checked each run against the facility the schedules response includes; schedule IDs are resolved each run. The available-times request writes its `from` in Central time, because the source lists the calendar day written there (implemented 2026-12-17, not deployed). No booking or patient form requests |
 | `forrest-city` | Numeric ER wait widget | Public ER page `wait-time-menu` widget. The separate 30-minute pledge is a fixed service promise and is not collected |
 
 These are a separate eight-facility collector roster in `regional_collector.py`.
@@ -111,10 +114,19 @@ time, not the source's last update or a patient's actual wait.
   The row's `data-timebracket` attribute is kept as evidence only.
 - `arrival_slots`: UTC `next_available_at`, sorted/deduplicated `available_slots`,
   requested 24-hour window, source schedule IDs, and display timezone
-  `America/Chicago`. `max_days=1` requests the first day with available slots;
-  this is the returned public listing, not a guarantee of exhaustive availability.
+  `America/Chicago`. With `max_days=1` the source lists one calendar day: the first
+  day with available slots on or after the date written in `from`, whatever its
+  time or offset. The request therefore writes `from` in Central time (implemented
+  2026-12-17, not deployed). This is the returned public listing, not a guarantee
+  of exhaustive availability; a list is expected to stop at Central midnight, so
+  evening lists shorten for that reason and not because of load (expected, not yet
+  observed). **Rows stored from 2026-09-28 until that fix is deployed** were
+  requested with the UTC date: from 00:00 UTC until about 23:00 Central they list
+  the next day's slots, so their `next_available_at` and slots are not that
+  evening's availability.
   A returned `next-time` may extend beyond the requested window. A listing with no
-  slots and no `next-time` is `unavailable` / `no_slots_returned`; an empty window
+  slots and no `next-time` (null, or the empty string the source sends) is
+  `unavailable` / `no_slots_returned`; an empty window
   with a later `next-time` stays `available` with an empty slot list. Slots
   returned at or after the window end are counted in `slots_beyond_window` (and can
   set `next_available_at`) but not listed. Malformed, missing, wrongly scoped, naive
@@ -154,8 +166,9 @@ anonymous bearer tokens are obtained on each batch and remain in memory.
 ## Lambda storage entry point
 
 Handler: `edwait.regional_collector.lambda_handler`; environment: `BUCKET`.
-The package needs only `requests` plus `edwait/__init__.py` and this module; the
-Lambda runtime provides boto3 ([steps](#deployment-steps)). This is a
+The package needs `requests`, `tzdata` (since the 2026-12-17 fix, which loads
+`America/Chicago` at import; do not rely on the runtime having a zone database)
+plus `edwait/__init__.py` and this module; the Lambda runtime provides boto3 ([steps](#deployment-steps)). This is a
 separate handler; do not replace `mem-ed-lambda.lambda_handler` or call it from the
 website build.
 
@@ -183,6 +196,27 @@ the site rather than changing headers or addresses to get around it.
 
 ## Validation and cost assessment
 
+- Saint Francis request date (2026-12-17, local only, **not deployed**):
+  `fetch_saint_francis` writes `from`/`to` in `America/Chicago`, and `parse_slots`
+  reads an empty-string `next-time` as no next time. Stored `window_start`,
+  `window_end` and slots stay in UTC. 32 collector tests (2 new: the Central date
+  just after 00:00 UTC in both CST and CDT, and the captured empty listing) and the
+  full 129-test Python suite passed; the two new tests fail against the previous
+  code. A live CLI batch at `2026-12-17T10:15:22.260540+00:00` collected all eight
+  facilities in 1,901 ms with 13 schema-valid rows; Saint Francis returned 16
+  Memphis / 8 Bartlett slots from 05:00 Central, the same listing the deployed
+  collector stored at 10:06 UTC. A trial package built with the step 1 command in
+  a temporary folder was 1.04 MB (0.69 MB before `tzdata`), contained
+  `tzdata/zoneinfo/America/Chicago`, and imported with only the package on the
+  path. That run was at 04:15 Central, when the UTC and Central dates agree, so it
+  shows no regression; **evening behaviour is unverified until the first deployed
+  evening** (check the runs near 00:06, 04:00 and 05:30 UTC). From about 23:06 to
+  23:51 Central the previous UTC date was already right; the new request then names
+  a day with no slots left and relies on the source moving to the next day. If it
+  returns the empty listing instead, those rows are `unavailable` /
+  `no_slots_returned` with no failure line or alarm, so check the stored `status`
+  of the 05:06–05:51 UTC rows, not the failure log. Historical evidence, not
+  current readings.
 - Second Methodist measure (2026-12-09, local only): added `average_wait` from the
   Emergency Care page's widget, and `capture()` now takes several independent
   sources per facility. 30 collector tests (5 new: widget parsing, wording,
@@ -314,13 +348,15 @@ InQuicker's rules do not cover `/v4/...`, and Forrest City allows all with a
 10-second crawl delay.) Build from the committed collector. Prefer an IAM identity
 over root keys for these commands. From the repository root in PowerShell, `us-east-1`:
 
-1. Build a Linux package with only `requests` and the collector module; the Lambda
-   runtime provides boto3 (tested 2026-09-27: 0.66 MB, forward-slash entry names,
-   no `__pycache__`, `bin/` or `.lock`):
+1. Build a Linux package with only `requests`, `tzdata` and the collector module;
+   the Lambda runtime provides boto3 (tested 2026-09-27: 0.66 MB, forward-slash
+   entry names, no `__pycache__`, `bin/` or `.lock`; with `tzdata`, tested
+   2026-12-17: 1.04 MB). Confirm the archive contains
+   `tzdata/zoneinfo/America/Chicago`:
 
    ```powershell
    $py = "$PWD\.venv\Scripts\python.exe"; $dir = "build\regional-$(Get-Date -Format yyyyMMdd)"; $zip = "$PWD\$dir.zip"
-   uv pip install --python $py --python-version 3.14 --python-platform x86_64-manylinux2014 --only-binary :all: --target $dir "requests>=2.32,<3"
+   uv pip install --python $py --python-version 3.14 --python-platform x86_64-manylinux2014 --only-binary :all: --target $dir "requests>=2.32,<3" "tzdata>=2025.1"
    New-Item -ItemType Directory -Force "$dir\edwait" | Out-Null; Copy-Item edwait\__init__.py, edwait\regional_collector.py "$dir\edwait\"
    Push-Location $dir; & $py -m zipfile -c $zip @(Get-ChildItem -Name | Where-Object { $_ -notin "bin", ".lock" }); Pop-Location
    ```
@@ -492,3 +528,51 @@ Historical findings from one day of checks; recheck them before relying on them.
   after US daylight saving time ended, and 00:00 UTC is now 18:00 in Memphis. The
   failures never last an hour, so no alarm fires. The cause has not been
   established.
+
+## Research notes (checked 2026-12-17)
+
+Historical findings from one day of read-only checks; recheck them before relying
+on them.
+
+- **Collection status (about 09:30 UTC).** Both schedules were enabled, each
+  collector ran 96 times a day over the previous week, and all six alarms were
+  `OK`. The 09:21 UTC regional batch held all eight facilities and 13 rows.
+- **Saint Francis evening rows list the next day's slots.** In stored rows the
+  first slot is normally about an hour after collection (about 54 minutes at
+  Memphis in the :06 runs, up to 69 at Bartlett, whose slots are 30 minutes apart)
+  and the list covers about four hours (16 Memphis slots, 8 Bartlett). From the first run after 00:00 UTC
+  until about 23:00 Central the list instead starts at 00:00 Central the next day:
+  at 23:36 UTC on 2026-12-16 Memphis listed 18:30–22:15 Central, and at 00:36 UTC
+  it listed 00:00–00:15 on 12-17. About 20 of 96 runs a day in CST and 16 in CDT,
+  both hospitals. Sampled nights 2026-09-28 (the first night collected), 10-21,
+  11-01, 11-02 and 12-17 all show it.
+- **Cause: the source reads only the date written in `from`.** Probes with the
+  collector's User-Agent at 10:05 and 10:10 UTC (17 requests, all HTTP 200): the
+  same instant written as `2026-12-18T00:06:00+00:00` returned an empty listing,
+  and written as `2026-12-17T18:06:00-06:00` returned the slots then current
+  (05:00–08:45 Central), although it names a time 14 hours later. `from` with the
+  current time in UTC or Central returned the same listing, equal to the row the
+  deployed collector stored at 10:06 UTC. A `from` dated the previous day returned
+  the current day's slots, with `max_days` 1 or 2 and with a `to` earlier than
+  those slots. So the source appears to list the first day with available slots on
+  or after the written date, ignoring the time, the offset and `to`. The collector
+  sent `from` in UTC, whose date is the next Central day after 00:00 UTC.
+- **The daily failures are the same defect.** The empty listing is
+  `[{"schedule-id":"17","appointment-type-id":"","next-time":"","times":[]}]`.
+  The collector rejected the empty string as `invalid timestamp`. In CST the next
+  day has no listed slots yet in the first run or two after 00:00 UTC; in CDT it
+  already had some, which is why the failures began on 2026-11-02.
+- **Not established.** Whether `max_days=2` returns slots across midnight (the
+  probes ran when the next day had none); what the source returns in the last hour
+  before Central midnight, when the current day has no slots left (the
+  previous-day probe suggests it moves to the next day); and how the source's own
+  page writes `from`. No request was made in the evening.
+- **Alarm coverage.** `regional-collector-facility-failing` needs four consecutive
+  failing 15-minute periods, so a failure in one or two runs a day never raises it.
+- **Baptist collector outages (upstream, recovered).** One scheduled run failed
+  for all 20 facilities at 06:38 UTC on 2026-12-16 (`invalid_response`), the next
+  was partial (8 of 20), and it recovered by 07:08. On 2026-12-09 one run failed
+  at 11:53 UTC and five in a row from 14:08 to 15:08 UTC; the 14:17 dashboard
+  build failed its public check ("No current public observations"). Lambda retries
+  a failed run twice, so `Errors` counts three per failed run. Seven errors on
+  2026-11-11 are past the 30-day log retention.
