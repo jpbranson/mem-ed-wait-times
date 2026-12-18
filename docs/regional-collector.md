@@ -6,7 +6,7 @@ tags: [regional, collector, lambda, operations]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-17T15:25:00Z
+  at: 2026-12-18T18:10:00Z
 sources:
 - id: methodist-emergency
   resource: https://www.methodisthealth.org/articles/emergency-care-information
@@ -51,7 +51,7 @@ runs from 17:21 UTC that day store 13 rows instead of eight
 ([deployment record](#deployment-2026-12-09)).
 A fix for Saint Francis evening rows that list the wrong day's slots was
 **deployed on 2026-12-17** at 15:18 UTC ([deployment record](#deployment-2026-12-17)).
-Its evening behaviour is not yet validated, and rows stored before it are unchanged
+Its evening behaviour was validated on the first deployed evening; rows stored before it are unchanged
 ([research notes](#research-notes-checked-2026-12-17)).
 The dated research behind the [collector](../edwait/regional_collector.py) is in
 [Research notes](#research-notes-checked-2026-09-27).
@@ -119,9 +119,11 @@ time, not the source's last update or a patient's actual wait.
   day with available slots on or after the date written in `from`, whatever its
   time or offset. The request therefore writes `from` in Central time (deployed
   2026-12-17 15:18 UTC). This is the returned public listing, not a guarantee
-  of exhaustive availability; a list is expected to stop at Central midnight, so
-  evening lists shorten for that reason and not because of load (expected, not yet
-  observed). **Rows stored from 2026-09-28 through the 15:06 UTC run on 2026-12-17** were
+  of exhaustive availability; a list stops at the day's last slot (23:45 Central at
+  Memphis, 23:30 at Bartlett), so evening lists shorten from about 19:15 Central
+  for that reason and not because of load, and once the day has no slot left the
+  source lists the next day from 00:00 Central
+  ([observed 2026-12-18](#deployment-2026-12-17)). **Rows stored from 2026-09-28 through the 15:06 UTC run on 2026-12-17** were
   requested with the UTC date: from 00:00 UTC until about 23:00 Central they list
   the next day's slots, so their `next_available_at` and slots are not that
   evening's availability.
@@ -368,7 +370,7 @@ local branch `fix/saint-francis-request-date`, not pushed or merged when recorde
    10:15–14:00 Central and 8 Bartlett slots 10:30–14:00, continuing the pattern of
    the 15:06 UTC run on the old code. The three regional alarms were `OK` afterwards.
 
-**Not yet validated.** That run was at 09:21 Central, when the UTC and Central
+**Not validated at deployment.** That run was at 09:21 Central, when the UTC and Central
 dates agree, so it shows no regression only; the change takes effect from 00:00
 UTC. On the first evening check that no `invalid timestamp` failure is logged at
 00:06 or 00:21 UTC, that rows from 00:06 UTC list that evening's slots (first slot
@@ -378,6 +380,26 @@ rows from 04:36 to 05:51 UTC (Bartlett's first slot was 69 minutes ahead in the
 left).
 
 To roll back the code, update the function from `build/regional-20261209-30c246f.zip`.
+
+**Evening validation (checked 2026-12-18 about 18:10 UTC).** Read from the stored
+rows of all 56 runs from 20:06 UTC on 2026-12-17 to 09:51 UTC on 2026-12-18; every
+Saint Francis row was `available`.
+
+- From the 00:06 UTC run on, rows kept listing that evening's slots, first slot 54
+  or 69 minutes ahead and none on the next Central day. Before the fix those runs
+  listed the next day from 00:00 Central.
+- No Saint Francis failure was logged after the deployment. The only failure line
+  was Forrest City's `-1` sentinel at 12:21 UTC on 2026-12-18. Lambda `Errors` 0 in
+  108 invocations; the three regional alarms stayed `OK`.
+- Lists stop at the day's last slot (23:45 Central at Memphis, 23:30 at Bartlett),
+  so they shortened from the 01:21 UTC run (19:21 Central) down to one slot at
+  04:51 UTC (Memphis) and 04:21–04:36 UTC (Bartlett). That is the listing's shape,
+  not load.
+- Once the day had no slot left the source listed the next day from 00:00 Central,
+  with the full 16 and 8 slots: Bartlett from the 04:51 UTC run, Memphis from
+  05:06 UTC. No row was `unavailable`.
+
+One evening in CST; not observed in CDT.
 
 ## Deployment steps
 
