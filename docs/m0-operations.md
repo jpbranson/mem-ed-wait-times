@@ -6,7 +6,7 @@ tags: [m0, operations, collector, aws]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-18T18:56:00Z
+  at: 2026-12-18T20:55:00Z
 ---
 
 # M0 operations and deployment
@@ -162,11 +162,18 @@ relevant steps when changing the collector, compactor, or their contracts again.
   facilities (one `request_failed`, 19 `invalid_response`), the retry at 02:25 UTC
   collected all 20, and no batch was lost; the alarm was `ALARM` from 02:25 to 02:39
   UTC. The stored codes could not say what the source had returned.
-- Implemented on 2026-12-18 and not yet deployed: a failed attempt also records
-  `error_detail` (a fixed phrase for the failed check) and `http_status` in its
-  attempt summary and in the `facility_collection_failed` log line; see the
+- Since 2026-12-18 (Lambda version 4, deployed at 20:41 UTC) a failed attempt also
+  records `error_detail` (a fixed phrase for the failed check) and `http_status` in
+  its attempt summary and in the `facility_collection_failed` log line; see the
   [attempt summary fields](s3-buckets.md#collection-attempt-summaries-new-in-m0).
-  Until the collector is redeployed, a failure shows only its `error_code`.
+  Earlier failures show only their `error_code`. As of that day no failure had
+  occurred on the new code, so those fields had only been seen as null.
+- Version 4 is version 3's package with only `mem-ed-lambda.py` replaced by the
+  file from `cdb311a` (`CodeSha256` `ifLiTQInWrpXWfx97FI0GSYpRtsS0H6sDSuLkkKu21Y=`;
+  `requests` 2.34.2 and boto3 1.43.100 unchanged). To roll back, upload version 3's
+  code again (`CodeSha256` `BWPrzXeiycGXZthr5WJMgCadvNbgK0rpLrc0Rqzj6QM=`), from
+  `aws lambda get-function --qualifier 3` or the local copy
+  `build/aws-lambda-20260927-v3.zip`.
 
 The 30-minute threshold is provisional, informed by the verified 15-minute
 schedule and the plan's dated cadence assessment. The provider's current API

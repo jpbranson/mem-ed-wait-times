@@ -6,7 +6,7 @@ tags: [s3, storage, data-contract]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-18T18:56:00Z
+  at: 2026-12-18T20:55:00Z
 ---
 
 # S3 bucket reference
@@ -279,8 +279,8 @@ be stored in raw when the expected metric is absent. Counts and failure codes
 are also emitted as structured `collection_summary`/facility log messages.
 No exception text or upstream response body is published.
 
-Implemented on 2026-12-18 and not yet deployed: each attempt also carries
-`error_detail` and `http_status`, both null on success. `error_detail` is a fixed
+Since the 20:53 UTC run on 2026-12-18 (Lambda version 4, deployed at 20:41 UTC),
+each attempt also carries `error_detail` and `http_status`, both null on success. `error_detail` is a fixed
 phrase naming the check that failed, never source text. For `request_failed` it is
 `http_error`, `timeout`, `connection_error`, `invalid JSON` or `request_error`. For
 `invalid_response` it is `empty object`, `not an object (<kind>)` or
