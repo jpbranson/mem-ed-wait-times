@@ -6,7 +6,7 @@ tags: [regional, collector, lambda, operations]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-17T10:17:00Z
+  at: 2026-12-17T15:25:00Z
 sources:
 - id: methodist-emergency
   resource: https://www.methodisthealth.org/articles/emergency-care-information
@@ -50,8 +50,9 @@ A second Methodist measure, `average_wait`, was added and **deployed on 2026-12-
 runs from 17:21 UTC that day store 13 rows instead of eight
 ([deployment record](#deployment-2026-12-09)).
 A fix for Saint Francis evening rows that list the wrong day's slots was
-**implemented and locally validated on 2026-12-17 and is not deployed**; the Lambda
-still stores those rows ([research notes](#research-notes-checked-2026-12-17)).
+**deployed on 2026-12-17** at 15:18 UTC ([deployment record](#deployment-2026-12-17)).
+Its evening behaviour is not yet validated, and rows stored before it are unchanged
+([research notes](#research-notes-checked-2026-12-17)).
 The dated research behind the [collector](../edwait/regional_collector.py) is in
 [Research notes](#research-notes-checked-2026-09-27).
 
@@ -61,7 +62,7 @@ The dated research behind the [collector](../edwait/regional_collector.py) is in
 | --- | --- | --- |
 | `methodist-university`, `methodist-north`, `methodist-south`, `methodist-germantown`, `methodist-olive-branch` | Estimated ER wait bounds; Germantown excludes the children's ED | Anonymous MyChart page and its read-only `GetOnMyWayDepartmentData` request. Match exact ER names and ED/ASAP flags; exclude Minor Medical Centers |
 | The same five Methodist slugs (since 2026-12-09) | "ER Average Wait Time", one value per ER, shown on Methodist's Emergency Care page; no published definition | One anonymous GET of the MyChart `EDWaitTimeWidget` with the five department IDs that page's iframes use. The response must list exactly the five ER names, each once |
-| `saint-francis-memphis`, `saint-francis-bartlett` | Projected ER check-in/treatment slots, subject to triage | InQuicker anonymous public token, ER schedules and available times. Facility IDs are fixed and checked each run against the facility the schedules response includes; schedule IDs are resolved each run. The available-times request writes its `from` in Central time, because the source lists the calendar day written there (implemented 2026-12-17, not deployed). No booking or patient form requests |
+| `saint-francis-memphis`, `saint-francis-bartlett` | Projected ER check-in/treatment slots, subject to triage | InQuicker anonymous public token, ER schedules and available times. Facility IDs are fixed and checked each run against the facility the schedules response includes; schedule IDs are resolved each run. The available-times request writes its `from` in Central time, because the source lists the calendar day written there ([deployed 2026-12-17](#deployment-2026-12-17)). No booking or patient form requests |
 | `forrest-city` | Numeric ER wait widget | Public ER page `wait-time-menu` widget. The separate 30-minute pledge is a fixed service promise and is not collected |
 
 These are a separate eight-facility collector roster in `regional_collector.py`.
@@ -116,11 +117,11 @@ time, not the source's last update or a patient's actual wait.
   requested 24-hour window, source schedule IDs, and display timezone
   `America/Chicago`. With `max_days=1` the source lists one calendar day: the first
   day with available slots on or after the date written in `from`, whatever its
-  time or offset. The request therefore writes `from` in Central time (implemented
-  2026-12-17, not deployed). This is the returned public listing, not a guarantee
+  time or offset. The request therefore writes `from` in Central time (deployed
+  2026-12-17 15:18 UTC). This is the returned public listing, not a guarantee
   of exhaustive availability; a list is expected to stop at Central midnight, so
   evening lists shorten for that reason and not because of load (expected, not yet
-  observed). **Rows stored from 2026-09-28 until that fix is deployed** were
+  observed). **Rows stored from 2026-09-28 through the 15:06 UTC run on 2026-12-17** were
   requested with the UTC date: from 00:00 UTC until about 23:00 Central they list
   the next day's slots, so their `next_available_at` and slots are not that
   evening's availability.
@@ -196,7 +197,8 @@ the site rather than changing headers or addresses to get around it.
 
 ## Validation and cost assessment
 
-- Saint Francis request date (2026-12-17, local only, **not deployed**):
+- Saint Francis request date (2026-12-17, local validation before the
+  [deployment](#deployment-2026-12-17) that day):
   `fetch_saint_francis` writes `from`/`to` in `America/Chicago`, and `parse_slots`
   reads an empty-string `next-time` as no next time. Stored `window_start`,
   `window_end` and slots stay in UTC. 32 collector tests (2 new: the Central date
@@ -299,7 +301,7 @@ following the steps below, all in `us-east-1`:
 | --- | --- |
 | IAM role `ed-wait-regional-collector` (created 17:18:19 UTC) | Trusted by Lambda; managed `AWSLambdaBasicExecutionRole` for logs; inline `RegionalPublicationWrites` allows only `s3:PutObject` on `mem-ed-wait-times/raw/er_publications/*` and `mem-ed-wait-times/operations/er_publications/*` |
 | Log group `/aws/lambda/ed-wait-regional` | 30-day retention |
-| Lambda `ed-wait-regional` | Python 3.14, x86_64, 128 MB, 60 s, handler `edwait.regional_collector.lambda_handler`, `BUCKET=mem-ed-wait-times`; asynchronous retries 0. Package `build/regional-20260927-9691589.zip` from commit `9691589` (0.66 MB), `CodeSha256` `gW+Iwtp91XHo3V+uaGjxH8On0NDGd0IsdwOFiKDSknQ=`. Code replaced on [2026-12-09](#deployment-2026-12-09) |
+| Lambda `ed-wait-regional` | Python 3.14, x86_64, 128 MB, 60 s, handler `edwait.regional_collector.lambda_handler`, `BUCKET=mem-ed-wait-times`; asynchronous retries 0. Package `build/regional-20260927-9691589.zip` from commit `9691589` (0.66 MB), `CodeSha256` `gW+Iwtp91XHo3V+uaGjxH8On0NDGd0IsdwOFiKDSknQ=`. Code replaced on [2026-12-09](#deployment-2026-12-09) and [2026-12-17](#deployment-2026-12-17) |
 | EventBridge rule `regional_15` (enabled 17:20:39 UTC) | `rate(15 minutes)`, target `ed-wait-regional`; Lambda permission `regional-15` allows only this rule |
 | Metric filter `regional-facility-failures` | On the log group: each `regional_facility_failed` line adds 1 to `EdWait/Regional` `FacilityFailures` (0 for other lines). Since [2026-12-09](#deployment-2026-12-09) `regional_facility_partial` lines count too |
 | CloudWatch alarms (added about 17:30 UTC) | `regional-collector-failed-run`: Lambda `Errors` ≥ 1 in 15 minutes (every facility failed, or a crash). `regional-collector-facility-failing`: `FacilityFailures` ≥ 1 in four consecutive 15-minute periods (some facility failed in every run for an hour). `regional-collector-stopped`: no invocations in an hour (missing data counts as breaching). All email SNS topic `dashboard-dispatch-alerts` |
@@ -339,6 +341,44 @@ Run by Claude at the user's request with the local AWS CLI (root credentials), i
 
 To roll back the code, update the function from `build/regional-20260927-9691589.zip`.
 
+## Deployment (2026-12-17)
+
+Run by Claude at the user's request with the local AWS CLI (root credentials), in
+`us-east-1`, to ship the Saint Francis request-date fix (commit `b5aac88` on the
+local branch `fix/saint-francis-request-date`, not pushed or merged when recorded):
+
+1. Package `build/regional-20261217-b5aac88.zip` (1.04 MB; 1,043,909 bytes) built
+   with the step 1 command: `requests` 2.34.2, `urllib3` 2.8.1, `idna` 3.22,
+   `certifi` 2026.11.20, `charset-normalizer` 3.5.3 and, new, `tzdata` 2026.6.
+   Against the previous package only `tzdata`, the urllib3 and idna patch releases
+   and the collector module differ. The working copy has CRLF line endings, so both
+   `edwait` files were written from the commit with `git show`; they are
+   byte-identical to it. The archive contains `tzdata/zoneinfo/America/Chicago`.
+   Extracted on its own (boto3 stubbed), it imported and converted 00:06 UTC to the
+   previous Central day in both CST and CDT.
+2. Before the update the live `CodeSha256` was
+   `M45/u68M7Elv4SV1XV+u2h+DiqYbe4Q+bzsYCTebbUo=`, equal to the SHA-256 of
+   `build/regional-20261209-30c246f.zip`.
+3. 15:18:08 UTC: `update-function-code`; `CodeSha256`
+   `Lu0HneOeHHmADlJhVHLVcpiXuootJ6iEorqKqKCT/0U=`, `LastUpdateStatus` `Successful`.
+   No configuration, schedule, alarm or IAM change, and no manual invocation.
+4. The first scheduled run on the new code, at 15:21:06 UTC, succeeded for all
+   eight facilities in 1,942 ms with 13 schema-valid rows (cold start 651 ms; 103 MB
+   of 128 MB used, as in the runs before it). Saint Francis listed 16 Memphis slots
+   10:15–14:00 Central and 8 Bartlett slots 10:30–14:00, continuing the pattern of
+   the 15:06 UTC run on the old code. The three regional alarms were `OK` afterwards.
+
+**Not yet validated.** That run was at 09:21 Central, when the UTC and Central
+dates agree, so it shows no regression only; the change takes effect from 00:00
+UTC. On the first evening check that no `invalid timestamp` failure is logged at
+00:06 or 00:21 UTC, that rows from 00:06 UTC list that evening's slots (first slot
+about an hour ahead, none on the next Central day), and the stored `status` of the
+rows from 04:36 to 05:51 UTC (Bartlett's first slot was 69 minutes ahead in the
+15:21 run, so its last runs before 05:00 UTC may already name a day with no slots
+left).
+
+To roll back the code, update the function from `build/regional-20261209-30c246f.zip`.
+
 ## Deployment steps
 
 User decisions, 2026-09-27: the sources' terms are acceptable for scheduled
@@ -352,7 +392,10 @@ over root keys for these commands. From the repository root in PowerShell, `us-e
    the Lambda runtime provides boto3 (tested 2026-09-27: 0.66 MB, forward-slash
    entry names, no `__pycache__`, `bin/` or `.lock`; with `tzdata`, tested
    2026-12-17: 1.04 MB). Confirm the archive contains
-   `tzdata/zoneinfo/America/Chicago`:
+   `tzdata/zoneinfo/America/Chicago`. Name the folder after the commit, and where
+   the working copy has CRLF line endings write the two `edwait` files from the
+   commit (`git show <commit>:<path>`) instead of copying them, so the packaged
+   module matches the commit:
 
    ```powershell
    $py = "$PWD\.venv\Scripts\python.exe"; $dir = "build\regional-$(Get-Date -Format yyyyMMdd)"; $zip = "$PWD\$dir.zip"
