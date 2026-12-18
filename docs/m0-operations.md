@@ -5,8 +5,8 @@ description: How to validate, package and roll out the M0 collector and latest-r
 tags: [m0, operations, collector, aws]
 status: stable
 generated:
-  by: claude-code/claude-opus-5-5
-  at: 2026-10-05T03:16:22Z
+  by: claude-code/claude-fable-5-2
+  at: 2026-12-18T18:56:00Z
 ---
 
 # M0 operations and deployment
@@ -157,6 +157,16 @@ relevant steps when changing the collector, compactor, or their contracts again.
   Both email SNS topic `dashboard-dispatch-alerts`; the user confirmed a new email
   subscription to it that day.
   Disable `baptist-collector-stopped` actions before pausing `trigger_15` on purpose.
+- Lambda retries a failed scheduled run, so `baptist-collector-failed-run` also
+  emails when the retry recovers. On 2026-12-18 the 02:23 UTC run failed for all 20
+  facilities (one `request_failed`, 19 `invalid_response`), the retry at 02:25 UTC
+  collected all 20, and no batch was lost; the alarm was `ALARM` from 02:25 to 02:39
+  UTC. The stored codes could not say what the source had returned.
+- Implemented on 2026-12-18 and not yet deployed: a failed attempt also records
+  `error_detail` (a fixed phrase for the failed check) and `http_status` in its
+  attempt summary and in the `facility_collection_failed` log line; see the
+  [attempt summary fields](s3-buckets.md#collection-attempt-summaries-new-in-m0).
+  Until the collector is redeployed, a failure shows only its `error_code`.
 
 The 30-minute threshold is provisional, informed by the verified 15-minute
 schedule and the plan's dated cadence assessment. The provider's current API

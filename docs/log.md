@@ -5,6 +5,11 @@ date a document was first committed, which can be later than the work it describ
 Record creations, deprecations, renames and structural changes here; routine edits are
 tracked by each document's `generated` frontmatter and in git.
 
+## 2026-12-18
+* **Update**: The collection attempt summary in the [S3 bucket reference](s3-buckets.md)
+  gained `error_detail` and `http_status` for failed Baptist attempts, implemented and
+  not yet deployed; [M0 operations](m0-operations.md) notes the change and that day's alarm.
+
 ## 2026-12-09
 * **Update**: The [regional collector](regional-collector.md) contract gained a second
   Methodist metric, `average_wait` (also in

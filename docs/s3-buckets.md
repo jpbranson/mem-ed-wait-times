@@ -6,7 +6,7 @@ tags: [s3, storage, data-contract]
 status: stable
 generated:
   by: claude-code/claude-fable-5-2
-  at: 2026-12-09T17:22:36Z
+  at: 2026-12-18T18:56:00Z
 ---
 
 # S3 bucket reference
@@ -279,6 +279,23 @@ be stored in raw when the expected metric is absent. Counts and failure codes
 are also emitted as structured `collection_summary`/facility log messages.
 No exception text or upstream response body is published.
 
+Implemented on 2026-12-18 and not yet deployed: each attempt also carries
+`error_detail` and `http_status`, both null on success. `error_detail` is a fixed
+phrase naming the check that failed, never source text. For `request_failed` it is
+`http_error`, `timeout`, `connection_error`, `invalid JSON` or `request_error`. For
+`invalid_response` it is `empty object`, `not an object (<kind>)` or
+`non-integer metric (<kind>)`, where the kind is `null`, `boolean`, `number`,
+`string`, `empty string`, `array` or `object`; any other rejected value is
+`invalid value` or `unexpected value type`. `http_status` is the status code of the
+response when one was received, so 200 for a body that failed a check. It is null
+for timeouts and connection errors, and for the two fallback phrases, which carry
+no response. A body that is not JSON keeps the code
+`request_failed`, as it always has, and is told apart by its detail.
+`expected_metric_missing` and `collection_deadline` attempts carry null for both.
+The `facility_collection_failed` log line gains `detail=` and `http_status=`.
+Summaries written before the deployment have neither field, and neither is copied
+into `latest.json`.
+
 ## Website bucket: `mem-ed-wait-times-dashboard`
 
 Deployed output through M1 and the M2 static interface (verified 2026-09-22; later
@@ -451,8 +468,9 @@ seconds and when the tab becomes visible. Manual refresh is also available.
 [Version 1 schema](latest.schema.json): generation/method version, generation time,
 metric, freshness policy, source range, coverage counts, and exactly one entry for
 each configured facility. Each entry has identity/display metadata,
-`last_success` (the unchanged observation or null), `last_attempt` (the attempt
-object above or null), and `reporting_state` (`reporting`, `failed`, or `missing`).
+`last_success` (the unchanged observation or null), `last_attempt` (the attempt's
+`batch_id`, `attempted_at`, `state` and `error_code`, or null), and
+`reporting_state` (`reporting`, `failed`, or `missing`).
 Source range covers the retained successful observation times, which can be old.
 Reporting state is collection status, not an assertion of current freshness.
 The consumer verifies configured coverage and rejects malformed or regressing
